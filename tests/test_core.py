@@ -731,7 +731,8 @@ def test_dxf_cad_features(tmp_path):
 
 # --- PDF import ---------------------------------------------------------------
 
-def _make_pdf(tmp_path, name="part.pdf", watermark_text=True, vector_watermark=False):
+def _make_pdf(tmp_path, name="part.pdf", watermark_text=True, vector_watermark=False,
+              metadata=None):
     import pymupdf
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)  # US Letter, 72 pt/in
@@ -758,9 +759,126 @@ def _make_pdf(tmp_path, name="part.pdf", watermark_text=True, vector_watermark=F
             fontsize=10,
         )
     path = tmp_path / name
+    if metadata is not None:
+        doc.set_metadata(metadata)
     doc.save(str(path))
     doc.close()
     return path
+
+
+def _cutpilot_pdf(folder, grain, angle):
+    return _make_pdf(folder, metadata={
+        "author": "CutPilot", "keywords": f"CutPilot:grain:v1:{grain}:{angle}"
+    })
+
+
+@pytest.mark.parametrize("rule,axis,rotations", [
+    ("parallel", "x", [0, 180]),
+    ("perpendicular", "x", [90, 270]),
+    ("parallel", "y", [90, 270]),
+    ("perpendicular", "y", [180, 0]),
+    ("free", "x", [0, 90, 180, 270]),
+])
+def test_cutpilot_pdf_grain(tmp_path, rule, axis, rotations):
+    path = _cutpilot_pdf(tmp_path, rule, 0)
+    part = bn.load_part(bn.PartRequest(path, 1), 0.02)
+    assert part.grain_from_pdf and part.request.grain == rule
+    assert bn.allowed_rotations(part, bn.SheetSpec(4, 4, grain_axis=axis)) == rotations
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("rule,angle", [("parallel", 30), ("perpendicular", -22.5)])
+def test_cutpilot_slanted_grain_survives_reflection(tmp_path, axis, rule, angle):
+    path = _cutpilot_pdf(tmp_path, rule, angle)
+    part = bn.load_part(bn.PartRequest(path, 1), 0.02)
+    assert part.request.grain_angle_deg == -angle
+    variants = bn.build_variants(part, bn.SheetSpec(4, 4, grain_axis=axis, allow_mirror=True))
+    assert {v.mirrored for v in variants} == {False, True}
+    for v in variants:
+        guide = angle + (90 if rule == "perpendicular" else 0)
+        actual = v.angle_deg + (guide if v.mirrored else -guide)
+        assert actual % 180 == (0 if axis == "x" else 90)
+
+
+def test_cutpilot_nesting_rejects_wrong_orientation_and_respects_overrides(tmp_path):
+    path = _cutpilot_pdf(tmp_path, "perpendicular", 0)
+    config = {"sheet": {"width": 3, "height": 1.5}, "parts": [
+        {"file": path.name}, {"file": path.name, "grain": "free"},
+        {"file": path.name, "grain": "parallel", "grain_angle_deg": 12},
+        {"file": path.name, "rotations": [45]},
+    ]}
+    job = bn.config_to_specs(config, tmp_path)
+    auto, free, manual, custom = [bn.load_part(req, 0.02) for req in job.requests]
+    # The 2 x 1 rectangle would fit horizontally. Only the override permits it.
+    with pytest.raises(bn.BalsaNestError, match="does not fit"):
+        bn.preflight_capacity([auto], bn.make_items([auto], job.sheet), job.sheet)
+    assert bn.smallest_fitting_variant(bn.make_items([free], job.sheet)[0], job.sheet)
+    assert bn.allowed_rotations(manual, job.sheet) == [348, 168]
+    assert bn.allowed_rotations(custom, job.sheet) == [45]
+
+
+@pytest.mark.parametrize("keywords", ["", "CutPilot:grain:v2:parallel:0",
+    "CutPilot:grain:v1:parallel:nan", "CutPilot:grain:v1:free:1e500",
+    "CutPilot:grain:v1:invalid:90"])
+def test_missing_or_malformed_cutpilot_grain_warns(tmp_path, keywords):
+    path = _make_pdf(tmp_path, metadata={"author": "CutPilot", "keywords": keywords})
+    part = bn.load_part(bn.PartRequest(path, 1), 0.02)
+    assert part.request.grain == "free" and not part.grain_from_pdf
+    assert any("Re-export" in note for note in part.notes)
+
+
+def test_ordinary_pdf_ignores_grain_keywords(tmp_path):
+    path = _make_pdf(tmp_path, metadata={"keywords": "CutPilot:grain:v1:parallel:30"})
+    part = bn.load_part(bn.PartRequest(path, 1), 0.02)
+    assert part.request.grain == "free" and not part.grain_from_pdf
+    assert not part.notes
+
+
+def test_cutpilot_upload_preserves_overrides_and_distinguishes_same_size_pdfs(tmp_path):
+    from web.parts import sync_parts
+    import shutil
+
+    a, b, cached = [tmp_path / name for name in ("a", "b", "cached")]
+    for folder in (a, b, cached):
+        folder.mkdir()
+    first = _cutpilot_pdf(a, "perpendicular", 15)
+    second = _cutpilot_pdf(b, "perpendicular", 30)
+    assert first.stat().st_size == second.stat().st_size
+    parts, _ = sync_parts([str(first)], [])
+    assert parts[0]["grain"] == "perpendicular" and parts[0]["angle"] == -15
+    assert "CutPilot" in parts[0]["grain_hint"]
+    parts[0].update(grain="free", angle=0, qty=3)
+    copy = shutil.copy(first, cached)
+    parts, _ = sync_parts([str(copy), str(second)], parts)
+    assert [(p["grain"], p["angle"], p["qty"]) for p in parts] == [
+        ("free", 0, 3), ("perpendicular", -30, 1)
+    ]
+
+
+def test_cutpilot_wizard_suggests_imported_settings(tmp_path, monkeypatch):
+    path = _cutpilot_pdf(tmp_path, "perpendicular", -22.5)
+    monkeypatch.setattr("builtins.input", lambda prompt: str(path) if "Part file path" in prompt else "")
+    req, = bn.interactive_specs().requests
+    assert (req.grain, req.grain_angle_deg) == ("perpendicular", 22.5)
+
+
+def test_saved_job_keeps_manual_grain_overrides(tmp_path):
+    import base64
+    import json
+    from web.jobs import load_job
+
+    pdf = _cutpilot_pdf(tmp_path, "perpendicular", 35)
+    data = base64.b64encode(pdf.read_bytes()).decode("ascii")
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"balsanest_job": 1, "parts": [
+        {"filename": "a.pdf", "data": data, "grain": "free", "angle": 0},
+        {"filename": "b.pdf", "data": data, "grain": "parallel", "angle": 17},
+        {"filename": "c.pdf", "data": data},
+    ]}))
+    parts = load_job(str(job))[0]
+    assert [(p["grain"], p["angle"]) for p in parts] == [
+        ("free", 0), ("parallel", 17), ("perpendicular", -35)
+    ]
 
 
 def test_pdf_import_inches(tmp_path):

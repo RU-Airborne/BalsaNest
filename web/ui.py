@@ -553,14 +553,13 @@ def build_ui() -> gr.Blocks:
                                                 ],
                                                 value=p["grain"],
                                                 label="Grain alignment",
+                                                info=p.get("grain_hint"),
                                                 interactive=True,
                                             )
                                             angle = gr.Number(
                                                 value=p["angle"],
                                                 label="Grain direction in the drawing (deg)",
-                                                info="The direction the part's grain reference "
-                                                "runs in your drawing file, in degrees. 0 means "
-                                                "horizontal, which is the usual convention.",
+                                                info="Clockwise from horizontal (0°).",
                                                 visible=p["grain"] != "free",
                                                 interactive=True,
                                             )

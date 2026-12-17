@@ -129,7 +129,8 @@ class OutputOptions:
 class PartRequest:
     file: Path
     quantity: int
-    grain: str = "free"
+    # Unspecified uses drawing metadata when present. Explicit "free" overrides it.
+    grain: Optional[str] = None
     grain_angle_deg: float = 0.0
     rotations: Optional[tuple[float, ...]] = None
     name: Optional[str] = None
@@ -142,7 +143,7 @@ class PartRequest:
             raise BalsaNestError(f"{self.file}: quantity must be >= 1.")
         if self.weld_distance is not None and self.weld_distance < 0:
             raise BalsaNestError(f"{self.file}: weld_distance must be >= 0.")
-        if self.grain not in {"parallel", "perpendicular", "free"}:
+        if self.grain not in {None, "parallel", "perpendicular", "free"}:
             raise BalsaNestError(
                 f"{self.file}: grain must be parallel, perpendicular, or free."
             )
@@ -177,6 +178,7 @@ class LoadedPart:
     base_width_in: float
     base_height_in: float
     notes: list[str] = field(default_factory=list)
+    grain_from_pdf: bool = False
 
 
 @dataclass

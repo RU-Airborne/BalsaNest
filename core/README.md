@@ -271,6 +271,13 @@ then:
 
 If the desired grain axis in a particular CAD export is drawn at a different angle, enter that angle as `grain_angle_deg`.
 
+For single-page CutPilot PDFs, omit `grain` and `grain_angle_deg` to import the
+PDF defaults. The importer reads PDF Author `CutPilot` and Keywords
+`CutPilot:grain:v1:<rule>:<reference degrees>`. It negates the counterclockwise
+reference angle for Y-down drawing coordinates. The perpendicular offset is
+applied once during nesting. A specified `grain` (including `free`) or custom
+`rotations` takes precedence. The wizard offers the file values as defaults.
+
 ## Run from a saved config
 
 ```bash

@@ -128,8 +128,8 @@ def load_job(path: Optional[str]):
     for i, (entry, jp) in enumerate(zip(parts, job.get("parts", []))):
         entry.update(
             qty=int(jp.get("qty", 1)),
-            grain=jp.get("grain", "free"),
-            angle=float(jp.get("angle", 0.0)),
+            grain=jp.get("grain", entry["grain"]),
+            angle=float(jp.get("angle", entry["angle"])),
             units=jp.get("units", "auto"),
         )
         if entry["units"] != "auto" and entry["suffix"] == ".dxf":

@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import Any, Optional
 
@@ -6,13 +7,21 @@ from core import BalsaNestError, PartRequest, load_part
 from .previews import PREVIEW_SAMPLE_STEP, part_preview_datauri
 
 
-def _file_key(path: str) -> tuple[str, int]:
+def _file_key(path: str) -> tuple[str, int | bytes]:
     """Identity of a file independent of where it is cached: Gradio copies
     uploaded/programmatically-set files into fresh temp paths, so the same
     part can reappear under a new path (e.g. after Load job) and must not be
     treated as a second part."""
     p = Path(path)
     try:
+        # Two exports with different reference angles can have the same
+        # filename and byte count. Do not reuse a different PDF's grain.
+        if p.suffix.lower() == ".pdf":
+            digest = hashlib.sha256()
+            with p.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    digest.update(block)
+            return (p.name, digest.digest())
         return (p.name, p.stat().st_size)
     except OSError:
         return (p.name, -1)
@@ -64,15 +73,19 @@ def sync_parts(file_list: Optional[list[str]], parts: list[dict]):
             "preview": None,
         }
         try:
-            part = load_part(
-                PartRequest(Path(f), 1, grain="free"), PREVIEW_SAMPLE_STEP
-            )
+            part = load_part(PartRequest(Path(f), 1), PREVIEW_SAMPLE_STEP)
             entry.update(
+                grain=part.request.grain,
+                angle=part.request.grain_angle_deg,
                 width=part.base_width_in,
                 height=part.base_height_in,
                 notes=list(part.notes),
                 preview=part_preview_datauri(part),
             )
+            if part.grain_from_pdf:
+                entry["grain_hint"] = f"CutPilot PDF · {part.request.grain.capitalize()}"
+                if part.request.grain != "free":
+                    entry["grain_hint"] += f" · {-part.request.grain_angle_deg or 0:g}° reference"
         except BalsaNestError as exc:
             entry["error"] = str(exc)
         except Exception as exc:  # unexpected importer failure: show, don't crash

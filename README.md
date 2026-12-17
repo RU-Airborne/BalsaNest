@@ -208,7 +208,14 @@ anything else. On each card:
   strong choice for ribs and spars), *perpendicular* (across the grain), or
   *free* (any 90° rotation allowed — fine for gussets and doublers). 
 - **Grain direction in the drawing** — if your drawing's grain reference isn't
-  horizontal, enter its angle here (parallel/perpendicular only).
+  horizontal, enter its clockwise angle here (parallel/perpendicular only).
+
+**CutPilot PDFs** fill in the grain rule and reference angle automatically.
+Check the original setting below **Grain alignment** and choose the sheet grain
+to match your stock. A 30° CutPilot reference appears as −30° because the two
+apps measure angles in opposite directions. You can override the settings on
+the card. Saved jobs keep your edits. For older PDFs without grain metadata,
+re-export from CutPilot or choose a rule manually.
 
 ### Sheet of material
 

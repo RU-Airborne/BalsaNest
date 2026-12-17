@@ -8,12 +8,14 @@ from .models import Item, LoadedPart, SheetSpec, Variant
 from .svg_geometry import dedupe_angles, exact_rotated_bounds
 
 
-def allowed_rotations(part: LoadedPart, sheet: SheetSpec) -> list[float]:
+def allowed_rotations(
+    part: LoadedPart, sheet: SheetSpec, *, mirror: bool = False
+) -> list[float]:
     req = part.request
     if req.rotations:
         return dedupe_angles(req.rotations)
 
-    if req.grain == "free":
+    if req.grain in (None, "free"):
         return [0.0, 90.0, 180.0, 270.0]
 
     sheet_grain_angle = 0.0 if sheet.grain_axis == "x" else 90.0
@@ -21,9 +23,10 @@ def allowed_rotations(part: LoadedPart, sheet: SheetSpec) -> list[float]:
     if req.grain == "perpendicular":
         target += 90.0
 
-    # grain_angle_deg is the direction of the desired material grain axis drawn
-    # in the source part. Rotating by target-source aligns it.
-    base_rotation = target - req.grain_angle_deg
+    # X reflection happens before rotation. For an undirected reference axis,
+    # 180° - angle is equivalent to -angle, including for oblique grain.
+    source = -req.grain_angle_deg if mirror else req.grain_angle_deg
+    base_rotation = target - source
     return dedupe_angles([base_rotation, base_rotation + 180.0])
 
 
@@ -33,7 +36,7 @@ def build_variants(part: LoadedPart, sheet: SheetSpec) -> list[Variant]:
 
     mirror_options = (False, True) if sheet.allow_mirror else (False,)
     for mirror in mirror_options:
-        for angle in allowed_rotations(part, sheet):
+        for angle in allowed_rotations(part, sheet, mirror=mirror):
             base = (
                 shp_scale(part.geometry, xfact=-1.0, yfact=1.0, origin=(0.0, 0.0))
                 if mirror

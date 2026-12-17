@@ -138,7 +138,7 @@ def config_to_specs(config: dict[str, Any], config_dir: Path) -> JobSpec:
         req = PartRequest(
             file=file_path,
             quantity=int(raw.get("quantity", 1)),
-            grain=str(raw.get("grain", "free")).lower(),
+            grain=str(raw["grain"]).lower() if "grain" in raw else None,
             grain_angle_deg=float(raw.get("grain_angle_deg", 0.0)),
             rotations=rotations_tuple,
             name=raw.get("name"),

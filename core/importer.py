@@ -5,7 +5,10 @@ interface. All converge on svgpathtools paths and share ``_finalize_part``,
 so the rest of the pipeline never knows the source format.
 """
 
+import math
+import re
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -305,7 +308,7 @@ def _finalize_part(
 
     display_name = req.name or req.file.stem
     return LoadedPart(
-        request=req,
+        request=replace(req, grain="free") if req.grain is None else req,
         display_name=display_name,
         paths=paths,
         geometry=normalized,
@@ -442,6 +445,48 @@ class DxfPartImporter:
 _PDF_POINTS_TO_INCH = 1.0 / 72.0
 
 
+def _open_pdf(file: Path):
+    try:
+        import pymupdf
+    except ImportError as exc:
+        raise BalsaNestError(
+            "PDF input requires the pymupdf package.\n"
+            "Install dependencies with:\n"
+            "    python -m pip install -r requirements.txt"
+        ) from exc
+    try:
+        return pymupdf.open(str(file))
+    except Exception as exc:
+        raise BalsaNestError(f"Could not read PDF {file}: {exc}") from exc
+
+
+def _cutpilot_grain(doc, notes: list[str]) -> Optional[tuple[str, float]]:
+    """Read the reference axis, before the perpendicular rule is applied."""
+    metadata = doc.metadata or {}
+    if metadata.get("author") != "CutPilot":
+        return None
+    match = re.fullmatch(
+        r"CutPilot:grain:v1:(parallel|perpendicular|free):([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
+        metadata.get("keywords") or "",
+    )
+    if match and doc.page_count == 1:
+        angle = float(match[2])
+        if math.isfinite(angle):
+            # CutPilot uses Y-up. PyMuPDF paths and SVG use Y-down.
+            return match[1], math.fmod(-angle, 360.0) or 0.0
+    notes.append(
+        "No usable CutPilot grain setting. Re-export this part from CutPilot "
+        "or set the grain manually before nesting."
+    )
+    return None
+
+
+def pdf_grain_defaults(file: Path, notes: list[str]) -> Optional[tuple[str, float]]:
+    """Read the wizard defaults without importing the part geometry."""
+    with _open_pdf(file) as doc:
+        return _cutpilot_grain(doc, notes)
+
+
 class PdfPartImporter:
     """Reads a PDF drawing (e.g. exported directly from SolidWorks) into a
     ``LoadedPart``.
@@ -474,22 +519,9 @@ class PdfPartImporter:
 
     def load(self, req: PartRequest) -> LoadedPart:
         req.validate()
-        try:
-            import pymupdf
-        except ImportError as exc:
-            raise BalsaNestError(
-                "PDF input requires the pymupdf package.\n"
-                "Install dependencies with:\n"
-                "    python -m pip install -r requirements.txt"
-            ) from exc
-
-        try:
-            doc = pymupdf.open(str(req.file))
-        except Exception as exc:
-            raise BalsaNestError(f"Could not read PDF {req.file}: {exc}") from exc
-
         notes: list[str] = []
-        try:
+        grain = None
+        with _open_pdf(req.file) as doc:
             if doc.page_count < 1:
                 raise BalsaNestError(f"{req.file}: PDF contains no pages.")
             if doc.page_count > 1:
@@ -497,11 +529,13 @@ class PdfPartImporter:
                     f"PDF has {doc.page_count} pages; using page 1 only. Export "
                     f"one part per single-page PDF."
                 )
+            if req.grain is None and not req.rotations:
+                grain = _cutpilot_grain(doc, notes)
+                if grain is not None:
+                    req = replace(req, grain=grain[0], grain_angle_deg=grain[1])
             page = doc[0]
             page_height_pt = float(page.rect.height)
             paths = self._drawings_to_paths(page.get_drawings())
-        finally:
-            doc.close()
 
         if not paths:
             raise BalsaNestError(
@@ -511,7 +545,7 @@ class PdfPartImporter:
 
         paths = self._drop_bottom_watermark(paths, page_height_pt, notes)
 
-        return _finalize_part(
+        part = _finalize_part(
             req,
             paths,
             0.0,
@@ -521,6 +555,8 @@ class PdfPartImporter:
             notes,
             req.weld_distance if req.weld_distance is not None else self.weld_in,
         )
+        part.grain_from_pdf = grain is not None
+        return part
 
     @staticmethod
     def _drawings_to_paths(drawings: list[dict]) -> list[Any]:

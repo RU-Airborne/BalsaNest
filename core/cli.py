@@ -16,7 +16,7 @@ from .config import (
 from .constants import DEFAULT_WELD_IN
 from .errors import BalsaNestError
 from .holes import detect_nestings
-from .importer import load_part
+from .importer import load_part, pdf_grain_defaults
 from .models import JobSpec, LoadedPart, PartRequest, SheetSpec
 from .output import save_outputs
 from .packing import optimize_layout
@@ -147,10 +147,19 @@ def interactive_specs() -> JobSpec:
             print(f"  File not found: {file_path}")
 
         qty = ask_int("  Quantity", 1)
-        grain = ask_choice("  Grain rule", ["parallel", "perpendicular", "free"], "parallel")
-        grain_angle = 0.0
+        defaults_grain = None
+        if file_path.suffix.lower() == ".pdf":
+            notes: list[str] = []
+            defaults_grain = pdf_grain_defaults(file_path, notes)
+            for note in notes:
+                print(f"  NOTE: {note}")
+            if defaults_grain:
+                print("  Using grain defaults from the CutPilot PDF.")
+        rule, angle = defaults_grain or ("parallel", 0.0)
+        grain = ask_choice("  Grain rule", ["parallel", "perpendicular", "free"], rule)
+        grain_angle = angle
         if grain != "free":
-            grain_angle = ask_float("  Part grain/reference axis angle in the SVG (0 = horizontal)", 0.0)
+            grain_angle = ask_float("  Part reference axis in degrees clockwise (0 = horizontal)", angle)
 
         req = PartRequest(file=file_path, quantity=qty, grain=grain, grain_angle_deg=grain_angle)
         req.validate()
@@ -237,7 +246,7 @@ def print_job(sheet: SheetSpec, requests: Sequence[PartRequest]) -> None:
     for req in requests:
         rotations = f" custom rotations={list(req.rotations)}" if req.rotations is not None else ""
         print(
-            f"  {req.quantity:>3} × {req.file.name} | grain={req.grain} | "
+            f"  {req.quantity:>3} × {req.file.name} | grain={req.grain or 'auto'} | "
             f"part-axis={req.grain_angle_deg:g}°{rotations}"
         )
 
@@ -247,6 +256,7 @@ def print_loaded_part(part: LoadedPart, sheet: SheetSpec) -> None:
     print(
         f"  {part.display_name}: "
         f"{part.base_width_in:.4f} × {part.base_height_in:.4f} in, "
+        f"grain={part.request.grain}, part-axis={part.request.grain_angle_deg:g}°, "
         f"allowed rotations={','.join(f'{a:g}°' for a in rotations)}"
     )
     for note in part.notes:
